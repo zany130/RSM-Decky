@@ -10,7 +10,7 @@ import {
 import { routerHook } from "@decky/api";
 import { FaSlidersH } from "react-icons/fa";
 
-import contextMenuPatch, { LibraryContextMenu } from "./patch";
+import installContextMenuPatches from "./patch";
 import RSMDeckyRoot from "./views/RSMDeckyRoot";
 
 const RSM_ROUTE = "/rsm-decky/:appid";
@@ -40,7 +40,7 @@ function showCredits(): void {
 }
 
 export default definePlugin(() => {
-  const menuPatches = contextMenuPatch(LibraryContextMenu);
+  const menuPatches = installContextMenuPatches();
 
   routerHook.addRoute(RSM_ROUTE, RSMDeckyRoot, { exact: true });
 
