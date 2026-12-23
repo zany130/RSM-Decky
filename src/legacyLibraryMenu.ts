@@ -4,6 +4,7 @@
  */
 
 import {
+  isAppContextMenuType,
   isLegacyLibraryContextMenuExport,
   isViteMenuWrapper,
   LOG_PREFIX,
@@ -56,19 +57,20 @@ export function resolveLibraryContextMenu(deps: LegacyMenuDeps): any | null {
     return legacy;
   }
 
+  // A short Vite wrapper alone is too broad to justify patching a shared renderer.
   if (typeof deps.findModuleExport === "function") {
     const exported = resolveMenuCandidate(
       () => deps.findModuleExport?.(isViteMenuWrapper),
       deps.fakeRenderComponent
     );
-    if (exported) {
+    if (isAppContextMenuType(exported)) {
       return exported;
     }
   }
 
   if (typeof deps.findVar === "function") {
     const fromVar = resolveMenuCandidate(() => deps.findVar?.(isViteMenuWrapper), deps.fakeRenderComponent);
-    if (fromVar) {
+    if (isAppContextMenuType(fromVar)) {
       return fromVar;
     }
   }

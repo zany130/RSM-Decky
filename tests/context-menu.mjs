@@ -27,7 +27,7 @@ const logic = loadTs("src/contextMenuLogic.ts", () => {
   throw new Error("contextMenuLogic should not import other modules");
 });
 
-const appMenu = loadTs("src/appMenuCreation.ts", (id) => {
+const appMenu = loadTs("src/appMenu.ts", (id) => {
   if (id === "./contextMenuLogic") {
     return logic;
   }
@@ -37,7 +37,6 @@ const appMenu = loadTs("src/appMenuCreation.ts", (id) => {
 const {
   MENU_KEY,
   extractAppId,
-  resolveManagerFromModule,
   isViteMenuWrapper,
   isLegacyLibraryContextMenuExport,
   pruneMenuItem,
@@ -45,7 +44,7 @@ const {
   deriveAppIdFromMenuItems,
 } = logic;
 
-const { patchAppMenuCreation } = appMenu;
+const { findAppMenu, patchAppMenu } = appMenu;
 
 const legacy = loadTs("src/legacyLibraryMenu.ts", (id) => {
   if (id === "./contextMenuLogic") {
@@ -88,9 +87,6 @@ assert.equal(extractAppId({ app_id: "730" }), 730);
 assert.equal(extractAppId(undefined, { overview: { appid: 1 } }), null, "does not deep-walk arbitrary objects beyond known id fields");
 
 // --- missing module structures must not throw ---
-assert.equal(resolveManagerFromModule(undefined), null);
-assert.equal(resolveManagerFromModule(null), null);
-assert.equal(resolveManagerFromModule({ foo: 1 }), null);
 assert.equal(isLegacyLibraryContextMenuExport(undefined), false);
 assert.equal(
   isViteMenuWrapper(function tiny() {
@@ -98,17 +94,6 @@ assert.equal(
   }),
   false
 );
-
-class Manager {
-  CreateContextMenuInstance(element) {
-    return element;
-  }
-  GetVisibleMenus() {
-    return [];
-  }
-}
-assert.equal(resolveManagerFromModule({ Manager }), Manager);
-assert.equal(resolveManagerFromModule(Manager), Manager);
 
 // --- insertion, duplicates, unrelated menus ---
 const gameMenu = [launchItem(), propertiesItem()];
@@ -150,115 +135,98 @@ const gameB = [
 assert.equal(patchMenuItems(gameB, 10, rsmItem), 20);
 assert.equal(gameB.find((item) => item?.key === MENU_KEY).appId, 20);
 
-// --- menu-creation hook ---
-function makePatch(obj, key, handler, after) {
-  const original = obj[key];
-  obj[key] = function patched(...args) {
-    if (!after) {
-      handler.call(this, args);
-    }
-    const ret = original.apply(this, args);
-    return after ? handler.call(this, args, ret) : ret;
-  };
-  return {
-    unpatch() {
-      obj[key] = original;
-    },
-  };
-}
-
+// Exercise Decky's real patch chaining and removal, including out-of-order unload.
+const { afterPatch } = await import("../node_modules/@decky/ui/dist/utils/patcher.js");
+const manage = Object.freeze({ key: "manage" });
 class AppMenu {
-  constructor(props) {
-    this.props = props;
-    Object.defineProperty(this, "render", {
-      configurable: true,
-      writable: true,
-      value: () => ({ props: { children: [[launchItem(), propertiesItem()]] } }),
-    });
+  constructor(appid) {
+    this.props = { overview: { appid }, includeMultiSelect: false };
   }
-  GetTargetApps() {}
-  BuildManageSubmenu() {}
+  GetTargetApps() {
+    return this.props.includeMultiSelect ? [] : [this.props.overview];
+  }
+  GetPrimaryActionMenuItem() {}
+  BuildManageSubmenu(apps) {
+    assert.equal(apps[0], this.props.overview);
+    return manage;
+  }
+  render() {
+    // Steam's MobX observer replaces render permanently on the first call.
+    Object.defineProperty(this, "render", {
+      value: () => this.BuildManageSubmenu(this.GetTargetApps()),
+      writable: false, configurable: false,
+    });
+    return this.render();
+  }
 }
 
-function installHook() {
-  const calls = [];
-  const cleanup = patchAppMenuCreation({
-    findModuleByExport: () => ({ Manager }),
-    beforePatch: (obj, key, handler) => makePatch(obj, key, handler, false),
-    afterPatch: (obj, key, handler) => makePatch(obj, key, handler, true),
-    patchMenuItems: (tree, id) => {
-      calls.push(id);
-      const list = tree?.props?.children?.[0];
-      if (Array.isArray(list)) {
-        pruneMenuItem(list);
-        list.splice(1, 0, rsmItem(id));
-      }
-      return id;
-    },
-  });
-  return { cleanup, calls };
-}
-
-const first = installHook();
-const element = {
-  type: () => ({ type: AppMenu, props: { overview: { appid: 42 } } }),
-  props: { overview: { appid: 42 } },
-};
-new Manager().CreateContextMenuInstance(element);
-const rendered = element.type();
-const instance = new rendered.type(rendered.props);
-const firstRender = instance.render();
-assert.equal(firstRender.props.children[0].filter((item) => item?.key === MENU_KEY).length, 1);
-assert.deepEqual(first.calls, [42]);
-
-instance.render();
-assert.equal(instance.render().props.children[0].filter((item) => item?.key === MENU_KEY).length, 1);
-
-const rerendered = element.type();
-const instance2 = new rerendered.type(rerendered.props);
-assert.equal(instance2.render().props.children[0].filter((item) => item?.key === MENU_KEY).length, 1);
-
-const unrelatedElement = { type: () => ({ type: AppMenu }), props: {} };
-const originalType = unrelatedElement.type;
-new Manager().CreateContextMenuInstance(unrelatedElement);
-assert.equal(unrelatedElement.type, originalType);
-
-first.cleanup();
-const afterCleanup = instance.render();
-assert.equal(afterCleanup.props.children[0].some((item) => item?.key === MENU_KEY), false);
-assert.equal(element.type().type, AppMenu);
-
-const missing = patchAppMenuCreation({
+const wrapperLookup = {
   findModuleByExport: () => undefined,
-  beforePatch: () => {
-    throw new Error("should not patch");
-  },
-  afterPatch: () => {
-    throw new Error("should not patch");
-  },
-  patchMenuItems: () => null,
-});
-assert.equal(missing, null);
-
-const reloaded = installHook();
-new Manager().CreateContextMenuInstance(element);
-const reloadedRendered = element.type();
-const reloadedInstance = new reloadedRendered.type(reloadedRendered.props);
-assert.equal(reloadedInstance.render().props.children[0].filter((item) => item?.key === MENU_KEY).length, 1);
-reloaded.cleanup();
-
-const switched = installHook();
-const other = {
-  type: () => ({ type: AppMenu, props: { overview: { appid: 99 } } }),
-  props: { overview: { appid: 99 } },
+  findModuleExport: () => function wrapper() {},
+  fakeRenderComponent: () => ({ type: AppMenu }),
 };
-new Manager().CreateContextMenuInstance(other);
-const otherRendered = other.type();
-const otherInstance = new otherRendered.type(otherRendered.props);
-assert.equal(otherInstance.render().props.children[0].find((item) => item?.key === MENU_KEY).appId, 99);
-assert.equal(switched.calls.at(-1), 99);
-switched.cleanup();
-
-console.log(
-  "Context menu tests passed: discovery, missing modules, app ids, duplicates, unrelated menus, repeated renders, cleanup, reload"
-);
+assert.equal(legacy.resolveLibraryContextMenu(wrapperLookup), AppMenu);
+assert.equal(legacy.resolveLibraryContextMenu({
+  ...wrapperLookup, fakeRenderComponent: () => ({ type: class Unrelated { render() {} } }),
+}), null);
+assert.equal(findAppMenu({}), null);
+assert.equal(findAppMenu({ findVar: () => AppMenu }), AppMenu);
+assert.equal(findAppMenu({ findModuleExport: () => AppMenu }), AppMenu);
+assert.equal(findAppMenu({ findModuleByExport: () => ({ unrelated: 1, AppMenu }) }), AppMenu);
+assert.equal(findAppMenu({ findVar: () => class Other {} }), null);
+const original = AppMenu.prototype.BuildManageSubmenu;
+const render = AppMenu.prototype.render;
+const defineProperty = Object.defineProperty;
+const install = () => patchAppMenu(AppMenu, afterPatch, (result, id) => [result, rsmItem(id)]);
+const launch = () => afterPatch(AppMenu.prototype, "BuildManageSubmenu", (_, result) => [result, "launch"]);
+const debug = console.debug;
+console.debug = () => {};
+try {
+  for (const rsmFirst of [true, false]) {
+    for (const removeRsmFirst of [true, false]) {
+      const other = rsmFirst ? null : launch();
+      const remove = install();
+      const launchPatch = other ?? launch();
+      assert.equal(AppMenu.prototype.render, render);
+      assert.equal(Object.defineProperty, defineProperty);
+      // A plugin such as ThemeDeck may supply its own derived menu class.
+      class Wrapped extends AppMenu {}
+      const menu = new Wrapped(42);
+      for (const id of [42, 42, 730]) {
+        menu.props.overview.appid = id;
+        const items = menu.render().flat();
+        assert.equal(items[0], manage);
+        assert.ok(items.includes("launch"));
+        assert.deepEqual(items.filter(item => item.key === MENU_KEY), [rsmItem(id)]);
+      }
+      if (removeRsmFirst) {
+        remove();
+        assert.deepEqual(menu.render(), [manage, "launch"]);
+        launchPatch.unpatch();
+      } else {
+        launchPatch.unpatch();
+        assert.deepEqual(menu.render(), [manage, rsmItem(730)]);
+        remove();
+      }
+      remove();
+      assert.equal(menu.render(), manage);
+      assert.equal(AppMenu.prototype.BuildManageSubmenu, original);
+    }
+  }
+  let callback;
+  const remove = patchAppMenu(AppMenu, (_, key, handler) => {
+    assert.equal(key, "BuildManageSubmenu");
+    callback = handler;
+    return { unpatch() {} };
+  }, (_, id) => rsmItem(id));
+  for (const apps of [undefined, [], [{ appid: 0 }], [{ appid: 1 }, { appid: 2 }], [{ appid: NaN }]]) {
+    assert.equal(callback([apps], manage), manage);
+  }
+  remove();
+  assert.equal(callback([[{ appid: 42 }]], manage), manage);
+  Object.freeze(AppMenu.prototype);
+  assert.equal(install(), null);
+} finally {
+  console.debug = debug;
+}
+console.log("Context menu tests passed: discovery, selection, sealed renders, patch order, cleanup and reload");
