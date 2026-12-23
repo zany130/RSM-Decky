@@ -281,30 +281,16 @@ export function patchMenuItems(
   return insertMenuItem(entries, derivedAppId, createItem) ? derivedAppId : null;
 }
 
-export function isContextMenuManager(candidate: unknown): boolean {
-  const proto = (candidate as { prototype?: Record<string, unknown> } | null)?.prototype;
-  return (
-    typeof proto?.CreateContextMenuInstance === "function" &&
-    typeof proto?.GetVisibleMenus === "function"
-  );
-}
-
 export function isAppContextMenuType(candidate: unknown): boolean {
-  const proto = (candidate as { prototype?: Record<string, unknown> } | null)?.prototype;
-  return typeof proto?.GetTargetApps === "function" && typeof proto?.BuildManageSubmenu === "function";
-}
-
-export function resolveManagerFromModule(module: unknown): any | null {
-  if (!module) {
-    return null;
+  if (typeof candidate !== "function") return false;
+  try {
+    const proto = candidate.prototype;
+    return typeof proto?.GetTargetApps === "function" &&
+      typeof proto.GetPrimaryActionMenuItem === "function" &&
+      typeof proto.BuildManageSubmenu === "function";
+  } catch {
+    return false;
   }
-  if (isContextMenuManager(module)) {
-    return module;
-  }
-  if (typeof module !== "object") {
-    return null;
-  }
-  return Object.values(module as Record<string, unknown>).find((candidate) => isContextMenuManager(candidate)) ?? null;
 }
 
 export function isViteMenuWrapper(value: unknown): boolean {
